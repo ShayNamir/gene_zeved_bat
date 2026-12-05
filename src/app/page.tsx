@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, useNow, usePoll, useWakeLock } from "@/lib/client";
+import { api, apiRetry, PollError, useNow, usePoll, useWakeLock } from "@/lib/client";
 import { useResultHaptics } from "@/lib/haptics";
 import { colorFor, Shape } from "@/components/shapes";
 import { formatSlider, PRIZE_TEXT, snapToStep, type SliderSpec } from "@/lib/types";
@@ -89,9 +89,10 @@ function JoinForm({ initialName, onJoined }: { initialName: string; onJoined: (i
     setBusy(true);
     setError("");
     try {
-      const r = await api<{ ok: boolean; id: string; token: string; name: string; epoch: string; error?: string; suggestion?: string }>(
+      const r = await apiRetry<{ ok: boolean; id: string; token: string; name: string; epoch: string; error?: string; suggestion?: string }>(
         "/api/join",
         { method: "POST", body: JSON.stringify({ name }) },
+        { tries: 5, baseMs: 800 },
       );
       if (r.data?.ok) {
         onJoined({ pid: r.data.id, token: r.data.token, name: r.data.name, epoch: r.data.epoch });
@@ -144,10 +145,12 @@ function Game({ ident, onLost }: { ident: Identity; onLost: () => void }) {
   const { state, online, refresh } = usePoll<PState>(
     async () => {
       const r = await api<PState>(`/api/state?pid=${encodeURIComponent(ident.pid)}&token=${encodeURIComponent(ident.token)}`);
-      if (!r.ok) throw new Error("bad");
+      if (!r.ok) throw new PollError(r.status, r.retryAfter);
       return r.data;
     },
-    (s) => (s?.phase === "question" ? 1000 : s?.phase === "lobby" ? 2000 : 1500),
+    // Slow enough for the host's request limits at ~80 phones, yet under the 4s intro so every
+    // phone has the question before answers open.
+    (s) => (s?.phase === "question" ? 2000 : 3000),
   );
 
   const [showPrize, setShowPrize] = useState(false);
@@ -170,20 +173,26 @@ function Game({ ident, onLost }: { ident: Identity; onLost: () => void }) {
     navigator.vibrate?.(30);
     setPicked({ q: state.q, choice });
     setAnswerError("");
-    for (let attempt = 0; attempt < 4; attempt++) {
+    // Retrying is safe: the server keeps only the first answer per player and question.
+    for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const r = await api<{ error?: string }>("/api/answer", {
-          method: "POST",
-          body: JSON.stringify({ pid: ident.pid, token: ident.token, q: state.q, choice, value }),
-        });
+        const r = await apiRetry<{ error?: string }>(
+          "/api/answer",
+          {
+            method: "POST",
+            body: JSON.stringify({ pid: ident.pid, token: ident.token, q: state.q, choice, value }),
+          },
+          { tries: 6, baseMs: 400, maxMs: 4000 },
+        );
         if (r.ok) break;
         if (r.status === 409 || r.status === 400 || r.status === 401) {
           setAnswerError(r.data?.error ?? "");
           break;
         }
       } catch {
-        await new Promise((res) => setTimeout(res, 400 * (attempt + 1)));
+        /* network kept failing; try another round */
       }
+      await new Promise((res) => setTimeout(res, 400 * (attempt + 1)));
     }
     refresh();
   };

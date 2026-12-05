@@ -7,7 +7,7 @@ import { HostGate } from "@/components/HostGate";
 import { colorFor, Shape } from "@/components/shapes";
 import { Confetti } from "@/components/Confetti";
 import { HostReactions } from "@/components/Reactions";
-import { api, useNow, usePoll } from "@/lib/client";
+import { api, PollError, useNow, usePoll } from "@/lib/client";
 import { AudioButtons, AudioHint, useAudioPrefs, useHostAudio } from "@/components/HostAudio";
 import { formatSlider, PRIZE_TEXT, type Phase, type Results, type SliderSpec, type Snapshot } from "@/lib/types";
 
@@ -53,10 +53,10 @@ function HostGame({ pin, logout }: { pin: string; logout: () => void }) {
         logout();
         return null;
       }
-      if (!r.ok) throw new Error("bad");
+      if (!r.ok) throw new PollError(r.status, r.retryAfter);
       return r.data;
     },
-    () => 700,
+    () => 1500,
   );
 
   const act = async (action: string, extra: Record<string, unknown> = {}) => {

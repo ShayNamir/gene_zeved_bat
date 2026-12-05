@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { api } from "@/lib/client";
+import { apiRetry } from "@/lib/client";
 import { REACT_COOLDOWN_MS, REACTIONS } from "@/lib/types";
 
 interface Floater {
@@ -44,7 +44,9 @@ export function ReactionBar({ pid, token }: { pid: string; token: string }) {
     last.current = now;
     navigator.vibrate?.(15);
     add(emoji, `l${++seq.current}`);
-    api("/api/react", { method: "POST", body: JSON.stringify({ pid, token, emoji }) }).catch(() => {});
+    apiRetry("/api/react", { method: "POST", body: JSON.stringify({ pid, token, emoji }) }, { tries: 3, baseMs: 1000 }).catch(
+      () => {},
+    );
   };
   return (
     <>
