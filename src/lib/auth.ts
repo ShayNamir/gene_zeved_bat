@@ -1,10 +1,11 @@
 import { timingSafeEqual } from "node:crypto";
-import { sql, tx } from "./db";
+import { tx } from "./db";
 import { ensureInit } from "./game";
 
-// Counted across all callers: client IP headers can be forged, so a per-IP lockout is bypassable.
-const MAX_FAILS = 20;
-const LOCK_MS = 2 * 60_000;
+// Global counter: client IP headers can be forged, so a per-IP lockout is bypassable.
+const MAX_FAILS = 5;
+const BASE_LOCK_MS = 15 * 60_000;
+const MAX_LOCK_MS = 12 * 60 * 60_000;
 const GLOBAL_KEY = "*";
 
 function hostPin() {
@@ -15,6 +16,12 @@ function safeEq(a: string, b: string) {
   const ab = Buffer.from(a);
   const bb = Buffer.from(b);
   return ab.length === bb.length && timingSafeEqual(ab, bb);
+}
+
+function lockMs(fails: number) {
+  if (fails < MAX_FAILS) return 0;
+  const exp = Math.min(fails - MAX_FAILS, 10);
+  return Math.min(MAX_LOCK_MS, BASE_LOCK_MS * 2 ** exp);
 }
 
 /** The PIN only comes from the HOST_PIN environment variable; there is no first-visit setup. */
@@ -29,9 +36,10 @@ export async function verifyHost(req: Request, explicitPin?: string): Promise<Au
   const envPin = hostPin();
   if (!envPin) return { ok: false, status: 503, error: "קוד המנחה עוד לא הוגדר (HOST_PIN)" };
   const pin = (explicitPin ?? req.headers.get("x-host-pin") ?? "").trim();
+  const match = Boolean(pin) && safeEq(pin, envPin);
   const now = Date.now();
-  // Every attempt reserves a failure atomically; a correct PIN gives its reservation back.
-  const locked = await tx(async (q) => {
+
+  return tx(async (q) => {
     await q(`insert into auth_fails (ip, fails, lock_until) values ($1, 0, 0) on conflict (ip) do nothing`, [
       GLOBAL_KEY,
     ]);
@@ -39,21 +47,19 @@ export async function verifyHost(req: Request, explicitPin?: string): Promise<Au
       `select fails, lock_until from auth_fails where ip = $1 for update`,
       [GLOBAL_KEY],
     );
-    if (Number(row.lock_until) > now) return true;
-    const fails = row.fails + 1;
-    await q(`update auth_fails set fails = $2, lock_until = $3 where ip = $1`, [
-      GLOBAL_KEY,
-      fails >= MAX_FAILS ? 0 : fails,
-      fails >= MAX_FAILS ? now + LOCK_MS : row.lock_until,
-    ]);
-    return false;
+    if (match) {
+      if (Number(row.fails) || Number(row.lock_until)) {
+        await q(`update auth_fails set fails = 0, lock_until = 0 where ip = $1`, [GLOBAL_KEY]);
+      }
+      return { ok: true as const };
+    }
+    const locked = Number(row.lock_until) > now;
+    const fails = Number(row.fails) + 1;
+    const until = Math.max(Number(row.lock_until), now + lockMs(fails));
+    await q(`update auth_fails set fails = $2, lock_until = $3 where ip = $1`, [GLOBAL_KEY, fails, until]);
+    if (locked || lockMs(fails) > 0) {
+      return { ok: false as const, status: 429, error: "יותר מדי ניסיונות. נסו שוב בעוד כמה דקות" };
+    }
+    return { ok: false as const, status: 401, error: "קוד מנחה שגוי" };
   });
-  if (locked) {
-    return { ok: false, status: 429, error: "יותר מדי ניסיונות. נסו שוב בעוד כמה דקות" };
-  }
-  if (pin && safeEq(pin, envPin)) {
-    await sql(`update auth_fails set fails = greatest(fails - 1, 0) where ip = $1`, [GLOBAL_KEY]);
-    return { ok: true };
-  }
-  return { ok: false, status: 401, error: "קוד מנחה שגוי" };
 }
