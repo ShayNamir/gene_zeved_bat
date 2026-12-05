@@ -27,7 +27,8 @@ function getLocal(): Promise<PGlite> {
 
 async function startLocal(): Promise<PGlite> {
   const { PGlite } = await import("@electric-sql/pglite");
-  const db = new PGlite();
+  // PGLITE_DIR (local testing only) keeps the fallback database on disk across restarts.
+  const db = new PGlite(process.env.PGLITE_DIR?.trim() || undefined);
   const dir = path.join(process.cwd(), "migrations");
   const files = (await readdir(dir).catch(() => [])).filter((f) => f.endsWith(".sql")).sort();
   for (const file of files) {

@@ -1,9 +1,16 @@
-import { getGame, listQuestions, replaceQuestions, validateQuestion, ValidationError } from "@/lib/game";
+import {
+  getGame,
+  listQuestionsForEditor,
+  replaceQuestions,
+  resolveImageRefs,
+  validateQuestion,
+  ValidationError,
+} from "@/lib/game";
 import { json, readJson, route } from "@/lib/http";
 
 export const dynamic = "force-dynamic";
 
-export const GET = route(async () => json({ questions: await listQuestions() }), { host: true });
+export const GET = route(async () => json({ questions: await listQuestionsForEditor() }), { host: true });
 
 export const PUT = route(
   async (req) => {
@@ -13,9 +20,9 @@ export const PUT = route(
     if (list.length > 100) throw new ValidationError("עד 100 שאלות");
     const game = await getGame();
     if (game.phase === "question") throw new ValidationError("אי אפשר לשמור בזמן שאלה פעילה");
-    const valid = list.map((q, i) => validateQuestion(q, i));
+    const valid = (await resolveImageRefs(list)).map((q, i) => validateQuestion(q, i));
     await replaceQuestions(valid);
-    return json({ questions: await listQuestions() });
+    return json({ questions: await listQuestionsForEditor() });
   },
   { host: true },
 );

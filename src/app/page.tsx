@@ -1,8 +1,21 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, useNow, usePoll, useWakeLock } from "@/lib/client";
+import { useResultHaptics } from "@/lib/haptics";
 import { colorFor, Shape } from "@/components/shapes";
+import { formatSlider, PRIZE_TEXT, snapToStep, type SliderSpec } from "@/lib/types";
+import { ReactionBar } from "@/components/Reactions";
+import {
+  LOBBY_LINES,
+  personalTitle,
+  pick,
+  STREAK_3,
+  STREAK_4_PLUS,
+  WAITING_LINES,
+  WRONG_QUIPS,
+  type FinalStats,
+} from "@/lib/humor";
 
 interface Identity {
   pid: string;
@@ -19,11 +32,13 @@ interface PState {
   total: number;
   startsAt: number;
   deadline: number;
-  current: { type: string; text: string; answers: string[]; timeLimit: number; correct: number[] } | null;
+  current: { type: string; text: string; answers: string[]; timeLimit: number; correct: number[]; slider: SliderView | null } | null;
   players: number;
-  me: { name: string; score: number; streak: number; lastPoints: number; rank: number } | null;
-  answer: { choice: number; correct: boolean | null; points: number | null } | null;
+  me: { name: string; score: number; streak: number; lastPoints: number; rank: number; stats: FinalStats | null } | null;
+  answer: { choice: number; correct: boolean | null; points: number | null; value: number | null } | null;
 }
+
+type SliderView = Omit<SliderSpec, "answer"> & { answer: number | null };
 
 const KEY = "zeved-quiz-player";
 
@@ -123,6 +138,7 @@ function Game({ ident, onLost }: { ident: Identity; onLost: () => void }) {
   useWakeLock();
   const [picked, setPicked] = useState<{ q: number; choice: number } | null>(null);
   const [answerError, setAnswerError] = useState("");
+  const [pickedValue, setPickedValue] = useState<number | null>(null);
   const now = useNow(250);
 
   const { state, online, refresh } = usePoll<PState>(
@@ -134,12 +150,22 @@ function Game({ ident, onLost }: { ident: Identity; onLost: () => void }) {
     (s) => (s?.phase === "question" ? 1000 : s?.phase === "lobby" ? 2000 : 1500),
   );
 
+  const [showPrize, setShowPrize] = useState(false);
+  const isPodium = state?.phase === "podium";
+  useEffect(() => {
+    if (!isPodium) return setShowPrize(false);
+    // Matches the host, which reveals first place about 3s into the podium.
+    const t = setTimeout(() => setShowPrize(true), 3000);
+    return () => clearTimeout(t);
+  }, [isPodium]);
+  useResultHaptics(state?.phase, state?.q, state?.current?.type === "poll" ? null : state ? !!state.answer?.correct : null);
+
   const lost = state && !state.me;
   useEffect(() => {
     if (lost) onLost();
   }, [lost, onLost]);
 
-  const answer = async (choice: number) => {
+  const answer = async (choice: number, value?: number) => {
     if (!state || picked?.q === state.q) return;
     navigator.vibrate?.(30);
     setPicked({ q: state.q, choice });
@@ -148,7 +174,7 @@ function Game({ ident, onLost }: { ident: Identity; onLost: () => void }) {
       try {
         const r = await api<{ error?: string }>("/api/answer", {
           method: "POST",
-          body: JSON.stringify({ pid: ident.pid, token: ident.token, q: state.q, choice }),
+          body: JSON.stringify({ pid: ident.pid, token: ident.token, q: state.q, choice, value }),
         });
         if (r.ok) break;
         if (r.status === 409 || r.status === 400 || r.status === 401) {
@@ -185,6 +211,7 @@ function Game({ ident, onLost }: { ident: Identity; onLost: () => void }) {
 
   let body: React.ReactNode;
   const cur = state.current;
+  const rotating = (lines: string[]) => lines[Math.floor(now / 4000) % lines.length];
 
   if (state.phase === "lobby") {
     body = (
@@ -193,6 +220,7 @@ function Game({ ident, onLost }: { ident: Identity; onLost: () => void }) {
         <h2>נכנסתם!</h2>
         <p>רואים את השם שלכם על המסך?</p>
         <p className="muted">המשחק יתחיל עוד רגע...</p>
+        <p className="fun-line" key={rotating(LOBBY_LINES)}>{rotating(LOBBY_LINES)}</p>
         <div className="dots"><span /><span /><span /></div>
       </div>
     );
@@ -210,13 +238,23 @@ function Game({ ident, onLost }: { ident: Identity; onLost: () => void }) {
         </div>
       );
     } else if (myAnswer != null) {
+      const sliderGuess = state.answer?.value ?? (picked?.q === state.q ? pickedValue : null);
       body = (
         <div className="center-msg pop-in">
-          <div className="picked-tile" style={{ background: colorFor(cur.type, myAnswer) }}>
-            <Shape index={myAnswer} type={cur.type} size={56} />
-          </div>
+          {cur.type === "slider" && cur.slider ? (
+            <div className="slider-picked">{sliderGuess != null ? formatSlider(sliderGuess, cur.slider) : "✓"}</div>
+          ) : (
+            <div className="picked-tile" style={{ background: colorFor(cur.type, myAnswer) }}>
+              <Shape index={myAnswer} type={cur.type} size={56} />
+            </div>
+          )}
           <h2>{cur.type === "poll" ? "ההצבעה נקלטה!" : "התשובה נקלטה!"}</h2>
           <p className="muted">{answerError || "מחכים לשאר המשתתפים..."}</p>
+          {!answerError && (
+            <p className="fun-line" key={rotating(WAITING_LINES)}>
+              {rotating(WAITING_LINES)}
+            </p>
+          )}
           <div className="dots"><span /><span /><span /></div>
         </div>
       );
@@ -225,6 +263,22 @@ function Game({ ident, onLost }: { ident: Identity; onLost: () => void }) {
         <div className="center-msg pop-in">
           <div className="big-emoji">⏰</div>
           <h2>נגמר הזמן!</h2>
+        </div>
+      );
+    } else if (cur.type === "slider" && cur.slider) {
+      body = (
+        <div className="answer-wrap">
+          <div className="phone-timer">
+            <span>{timeLeft}</span>
+          </div>
+          <SliderAnswer
+            key={state.q}
+            spec={cur.slider}
+            onSend={(v) => {
+              setPickedValue(v);
+              answer(-1, v);
+            }}
+          />
         </div>
       );
     } else {
@@ -256,12 +310,25 @@ function Game({ ident, onLost }: { ident: Identity; onLost: () => void }) {
     let title = "לא הספקתם לענות";
     let emoji = "😅";
     let sub = "";
+    let quip = "";
     const correctText =
       cur.correct.length === cur.answers.length
         ? "כל התשובות נכונות!"
         : (cur.correct.length > 1 ? "התשובות הנכונות: " : "התשובה הנכונה: ") +
           cur.correct.map((c) => cur.answers[c]).join(" / ");
-    if (isPoll) {
+    if (cur.type === "slider" && cur.slider) {
+      const s = cur.slider;
+      const target = s.answer != null ? formatSlider(s.answer, s) : "";
+      if (a?.value != null) {
+        const exact = s.answer != null && Math.abs(a.value - s.answer) < 1e-9;
+        cls = a.correct ? "result-correct" : "result-wrong";
+        title = exact ? "בול!" : a.correct ? "קרוב מאוד!" : "רחוק...";
+        emoji = exact ? "🎯" : a.correct ? "🎉" : "🙈";
+        sub = `ניחשתם ${formatSlider(a.value, s)} · התשובה: ${target} · +${a.points ?? 0}`;
+      } else {
+        sub = `התשובה: ${target}`;
+      }
+    } else if (isPoll) {
       cls = "result-poll";
       title = a ? "תודה שהצבעתם!" : "לא הצבעתם הפעם";
       emoji = a ? "🗳️" : "🤷";
@@ -276,6 +343,7 @@ function Game({ ident, onLost }: { ident: Identity; onLost: () => void }) {
       title = "לא נכון";
       emoji = "💔";
       sub = correctText;
+      quip = pick(WRONG_QUIPS, ident.pid + ":" + state.q);
     } else {
       sub = correctText;
     }
@@ -285,6 +353,10 @@ function Game({ ident, onLost }: { ident: Identity; onLost: () => void }) {
         <h2>{title}</h2>
         {sub && <p className="result-sub">{sub}</p>}
         {!isPoll && a?.correct && me.streak > 1 && <p className="streak">🔥 {me.streak} ברצף!</p>}
+        {!isPoll && a?.correct && me.streak >= 3 && (
+          <p className="quip">{pick(me.streak === 3 ? STREAK_3 : STREAK_4_PLUS, ident.pid + ":" + state.q)}</p>
+        )}
+        {quip && <p className="quip">{quip}</p>}
         <div className="rank-pill">
           מקום <b>{me.rank}</b> מתוך {state.players}
         </div>
@@ -296,10 +368,12 @@ function Game({ ident, onLost }: { ident: Identity; onLost: () => void }) {
       <div className="result-card pop-in result-final">
         <div className="big-emoji float">{medal}</div>
         <h2>{me.rank <= 3 ? "על הפודיום!" : "כל הכבוד!"}</h2>
+        <p className="personal-title">{personalTitle(me.rank, state.total, me.stats)}</p>
         <div className="rank-pill big">
           מקום <b>{me.rank}</b> מתוך {state.players}
         </div>
         <p className="result-sub">{me.score.toLocaleString("he-IL")} נקודות</p>
+        {me.rank === 1 && showPrize && <p className="prize-banner pop-in">{PRIZE_TEXT}</p>}
         <p className="muted">תודה שהשתתפתם בשמחה שלנו 💗</p>
       </div>
     );
@@ -310,6 +384,58 @@ function Game({ ident, onLost }: { ident: Identity; onLost: () => void }) {
       {header}
       {!online && <div className="offline-bar">מתחברים מחדש...</div>}
       <section className="player-body">{body}</section>
+      {(state.phase === "reveal" || state.phase === "leaderboard" || state.phase === "podium") && (
+        <ReactionBar pid={ident.pid} token={ident.token} />
+      )}
     </main>
+  );
+}
+
+function SliderAnswer({ spec, onSend }: { spec: SliderView; onSend: (v: number) => void }) {
+  const [value, setValue] = useState(() => snapToStep((spec.min + spec.max) / 2, spec));
+  const lastBuzz = useRef(0);
+  const steps = Math.round((spec.max - spec.min) / spec.step);
+  const set = (v: number) => {
+    const next = snapToStep(v, spec);
+    if (next === value) return;
+    setValue(next);
+    const t = Date.now();
+    if (t - lastBuzz.current > 60) {
+      lastBuzz.current = t;
+      navigator.vibrate?.(4);
+    }
+  };
+  const nudge = (dir: number) => set(value + dir * spec.step);
+  const pct = ((value - spec.min) / (spec.max - spec.min)) * 100;
+  return (
+    <div className="slider-answer">
+      <div className="slider-value">{formatSlider(value, spec)}</div>
+      <div className="slider-row" dir="ltr">
+        <button className="slider-nudge" onClick={() => nudge(-1)} aria-label="פחות">
+          −
+        </button>
+        <input
+          type="range"
+          className="big-range"
+          min={0}
+          max={steps}
+          step={1}
+          value={Math.round((value - spec.min) / spec.step)}
+          onChange={(e) => set(spec.min + Number(e.target.value) * spec.step)}
+          style={{ "--pct": `${pct}%` } as React.CSSProperties}
+          aria-label="בחירת ערך"
+        />
+        <button className="slider-nudge" onClick={() => nudge(1)} aria-label="יותר">
+          +
+        </button>
+      </div>
+      <div className="slider-ends" dir="ltr">
+        <span>{formatSlider(spec.min, spec)}</span>
+        <span>{formatSlider(spec.max, spec)}</span>
+      </div>
+      <button className="btn btn-primary btn-big slider-send" onClick={() => onSend(value)}>
+        שליחה ✓
+      </button>
+    </div>
   );
 }

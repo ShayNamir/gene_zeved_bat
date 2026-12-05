@@ -6,9 +6,10 @@ import QRCode from "qrcode";
 import { HostGate } from "@/components/HostGate";
 import { colorFor, Shape } from "@/components/shapes";
 import { Confetti } from "@/components/Confetti";
+import { HostReactions } from "@/components/Reactions";
 import { api, useNow, usePoll } from "@/lib/client";
-import { setSoundEnabled, sfx } from "@/lib/sound";
-import type { Phase, Results, Snapshot } from "@/lib/types";
+import { AudioButtons, AudioHint, useAudioPrefs, useHostAudio } from "@/components/HostAudio";
+import { formatSlider, PRIZE_TEXT, type Phase, type Results, type SliderSpec, type Snapshot } from "@/lib/types";
 
 interface HState {
   now: number;
@@ -25,21 +26,29 @@ interface HState {
   answered: number;
   names: { id: string; name: string }[];
   questionCount: number;
+  reactions?: { id: number; emoji: string }[];
+  reactionId?: number;
 }
+
+const AUTO_REVEAL_MS = 5000;
+const AUTO_LEADERBOARD_MS = 6000;
 
 export default function HostPage() {
   return <HostGate>{(pin, logout) => <HostGame pin={pin} logout={logout} />}</HostGate>;
 }
 
 function HostGame({ pin, logout }: { pin: string; logout: () => void }) {
-  const [sound, setSound] = useState(false);
+  const audio = useAudioPrefs();
   const [busy, setBusy] = useState(false);
   const [menu, setMenu] = useState(false);
   const now = useNow(100);
+  const reactionIdRef = useRef<number | null>(null);
 
   const { state, setState } = usePoll<HState>(
     async () => {
-      const r = await api<HState>("/api/host/state", { pin });
+      const since = reactionIdRef.current;
+      const r = await api<HState>(`/api/host/state${since == null ? "" : `?since=${since}`}`, { pin });
+      if (r.ok && typeof r.data?.reactionId === "number") reactionIdRef.current = r.data.reactionId;
       if (r.status === 401) {
         logout();
         return null;
@@ -66,12 +75,56 @@ function HostGame({ pin, logout }: { pin: string; logout: () => void }) {
   };
   const next = () => state && act("next", { q: state.q_index, phase: state.phase });
 
+  // Auto mode: reveal and leaderboard advance by themselves; Space pauses/resumes.
+  const [auto, setAuto] = useState(false);
+  const [paused, setPaused] = useState(false);
+  useEffect(() => setAuto(localStorage.getItem("zeved-quiz-auto") === "1"), []);
+  const toggleAuto = () => {
+    localStorage.setItem("zeved-quiz-auto", auto ? "0" : "1");
+    setAuto(!auto);
+    setPaused(false);
+  };
+  const autoTimer = useRef<{ key: string; start: number; pausedAt: number | null; fired: boolean }>({
+    key: "",
+    start: 0,
+    pausedAt: null,
+    fired: false,
+  });
+  const phaseKey = state ? `${state.phase}:${state.q_index}` : "";
+  const autoDur = state?.phase === "reveal" ? AUTO_REVEAL_MS : state?.phase === "leaderboard" ? AUTO_LEADERBOARD_MS : 0;
+  if (autoTimer.current.key !== phaseKey) {
+    autoTimer.current = { key: phaseKey, start: Date.now(), pausedAt: paused ? Date.now() : null, fired: false };
+  }
+  const elapsed = (autoTimer.current.pausedAt ?? Date.now()) - autoTimer.current.start;
+  const autoActive = auto && autoDur > 0;
+  useEffect(() => {
+    const at = autoTimer.current;
+    if (paused && at.pausedAt == null) at.pausedAt = Date.now();
+    if (!paused && at.pausedAt != null) {
+      at.start += Date.now() - at.pausedAt;
+      at.pausedAt = null;
+    }
+  }, [paused]);
+  useEffect(() => {
+    const at = autoTimer.current;
+    if (!autoActive || paused || at.fired || busy) return;
+    if (Date.now() - at.start >= autoDur) {
+      at.fired = true;
+      next();
+    }
+  });
+
   const nextRef = useRef(next);
   nextRef.current = next;
+  const spaceRef = useRef(() => {});
+  spaceRef.current = () => (auto ? setPaused((p) => !p) : next());
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.tagName === "INPUT") return;
-      if (e.key === " " || e.key === "Enter" || e.key === "ArrowLeft") {
+      if (e.key === " ") {
+        e.preventDefault();
+        spaceRef.current();
+      } else if (e.key === "Enter" || e.key === "ArrowLeft") {
         e.preventDefault();
         nextRef.current();
       }
@@ -80,32 +133,7 @@ function HostGame({ pin, logout }: { pin: string; logout: () => void }) {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // Sound cues on phase changes.
-  const prev = useRef<{ phase?: Phase; q?: number; players?: number; tick?: number }>({});
-  useEffect(() => {
-    if (!state) return;
-    const p = prev.current;
-    if (p.phase !== state.phase || p.q !== state.q_index) {
-      if (state.phase === "question") sfx.start();
-      if (state.phase === "reveal") sfx.reveal();
-      if (state.phase === "podium") sfx.fanfare();
-    }
-    if (state.phase === "lobby" && p.players !== undefined && state.players > p.players) sfx.join();
-    prev.current = { ...p, phase: state.phase, q: state.q_index, players: state.players };
-  }, [state]);
-  useEffect(() => {
-    if (!state || state.phase !== "question" || now < state.starts_at) return;
-    const left = Math.ceil((state.deadline - now) / 1000);
-    if (left <= 5 && left > 0 && prev.current.tick !== left) {
-      prev.current.tick = left;
-      sfx.tick();
-    }
-  }, [now, state]);
-
-  const toggleSound = () => {
-    setSoundEnabled(!sound);
-    setSound(!sound);
-  };
+  useHostAudio(state, now);
 
   if (!state) {
     return (
@@ -117,14 +145,14 @@ function HostGame({ pin, logout }: { pin: string; logout: () => void }) {
 
   const toolbar = (
     <div className="host-toolbar">
-      <button className="icon-btn" onClick={toggleSound} title="צלילים">
-        {sound ? "🔊" : "🔇"}
-      </button>
+      <AudioButtons prefs={audio} />
       <button className="icon-btn" onClick={() => setMenu(!menu)} title="תפריט">
         ⚙️
       </button>
+      <AudioHint prefs={audio} />
       {menu && (
         <div className="host-menu pop-in" onMouseLeave={() => setMenu(false)}>
+          <button onClick={toggleAuto}>{auto ? "✅ מצב אוטומטי פעיל" : "⏯ מצב אוטומטי"}</button>
           <Link href="/host/editor">✏️ עריכת שאלות</Link>
           <button onClick={() => document.documentElement.requestFullscreen?.().catch(() => {})}>⛶ מסך מלא</button>
           {state.phase !== "lobby" && state.phase !== "podium" && (
@@ -162,7 +190,14 @@ function HostGame({ pin, logout }: { pin: string; logout: () => void }) {
   return (
     <main className={`host-screen host-${state.phase}`}>
       {toolbar}
+      <HostReactions incoming={state.reactions ?? []} />
       {content}
+      {autoActive && (
+        <div className={`auto-bar ${paused ? "paused" : ""}`} onClick={() => setPaused(!paused)}>
+          <div style={{ width: `${Math.min(100, (elapsed / autoDur) * 100)}%` }} />
+          <span>{paused ? "⏸ מושהה · רווח להמשך" : "אוטומטי · רווח להשהיה"}</span>
+        </div>
+      )}
     </main>
   );
 }
@@ -267,7 +302,7 @@ function QuestionView({ state, now, onSkip }: { state: HState; now: number; onSk
   const left = Math.ceil(leftMs / 1000);
   const frac = leftMs / (cur.timeLimit * 1000);
   return (
-    <div className="q-live">
+    <div className={`q-live ${cur.imageUrl ? "has-image" : ""}`}>
       <QuestionHeader state={state} />
       <h1 className="q-text">{cur.text}</h1>
       <div className="q-middle">
@@ -296,7 +331,77 @@ function QuestionView({ state, now, onSkip }: { state: HState; now: number; onSk
           </button>
         </div>
       </div>
-      <AnswerTiles cur={cur} />
+      {cur.type === "slider" && cur.slider ? (
+        <div className="slider-hint">
+          <NumberLine spec={cur.slider} />
+          <p>📱 גררו את הסליידר בטלפון ושלחו את הניחוש</p>
+        </div>
+      ) : (
+        <AnswerTiles cur={cur} />
+      )}
+    </div>
+  );
+}
+
+function NumberLine({ spec, guesses, showAnswer }: { spec: SliderSpec; guesses?: number[]; showAnswer?: boolean }) {
+  const pos = (v: number) => `${((v - spec.min) / (spec.max - spec.min)) * 100}%`;
+  // Stack identical/nearby guesses upwards so every dot stays visible.
+  const buckets = new Map<number, number>();
+  const dots = (guesses ?? []).map((g) => {
+    const b = Math.round(((g - spec.min) / (spec.max - spec.min)) * 120);
+    const level = buckets.get(b) ?? 0;
+    buckets.set(b, level + 1);
+    return { g, level };
+  });
+  return (
+    <div className="numline" dir="ltr">
+      <div className="numline-track">
+        {dots.map((d, i) => (
+          <span
+            key={i}
+            className="numline-dot"
+            style={{ left: pos(d.g), bottom: `${14 + Math.min(d.level, 14) * 11}px`, animationDelay: `${(i % 40) * 25}ms` }}
+          />
+        ))}
+        {showAnswer && (
+          <div className="numline-answer" style={{ left: pos(spec.answer) }}>
+            <span>🎯 {formatSlider(spec.answer, spec)}</span>
+          </div>
+        )}
+      </div>
+      <div className="numline-ends">
+        <span>{formatSlider(spec.min, spec)}</span>
+        <span>{formatSlider(spec.max, spec)}</span>
+      </div>
+    </div>
+  );
+}
+
+function SliderReveal({ state, onNext }: { state: HState; onNext: () => void }) {
+  const cur = state.current!;
+  const spec = cur.slider!;
+  const r = state.results;
+  return (
+    <div className="reveal">
+      <QuestionHeader state={state} />
+      <h1 className="q-text">{cur.text}</h1>
+      <div className="slider-reveal">
+        <div className="slider-answer-big pop-in">{formatSlider(spec.answer, spec)}</div>
+        <NumberLine spec={spec} guesses={r?.guesses ?? []} showAnswer />
+        {r?.closest && (
+          <div className="closest pop-in">
+            🎯 הכי קרוב: <b>{r.closest.names.join(", ")}</b> ({formatSlider(r.closest.value, spec)})
+          </div>
+        )}
+      </div>
+      <div className="reveal-footer">
+        <span className="muted">
+          {r?.answered ?? 0} ניחשו · {r?.correctCount ?? 0} קרובים מאוד
+        </span>
+        <button className="btn btn-primary btn-xl" onClick={onNext}>
+          {state.q_index + 1 >= state.q_total ? "לפודיום 🏆" : "טבלת המובילים ◀"}
+        </button>
+      </div>
     </div>
   );
 }
@@ -321,6 +426,7 @@ function AnswerTiles({ cur, reveal }: { cur: Snapshot; reveal?: boolean }) {
 
 function Reveal({ state, onNext }: { state: HState; onNext: () => void }) {
   const cur = state.current!;
+  if (cur.type === "slider" && cur.slider) return <SliderReveal state={state} onNext={onNext} />;
   const r = state.results;
   const dist = r?.distribution ?? cur.answers.map(() => 0);
   const max = Math.max(1, ...dist);
@@ -348,6 +454,11 @@ function Reveal({ state, onNext }: { state: HState; onNext: () => void }) {
         <span className="muted">
           {isPoll ? `${r?.answered ?? 0} הצביעו` : `${r?.correctCount ?? 0} מתוך ${r?.players ?? state.players} צדקו`}
         </span>
+        {!isPoll && r?.fastest && (
+          <span className="fun-badge pop-in">
+            ⚡ הכי מהיר/ה: <b>{r.fastest.name}</b> ({(r.fastest.ms / 1000).toFixed(1)} שנ׳)
+          </span>
+        )}
         <button className="btn btn-primary btn-xl" onClick={onNext}>
           {state.q_index + 1 >= state.q_total ? "לפודיום 🏆" : "טבלת המובילים ◀"}
         </button>
@@ -368,6 +479,11 @@ function Leaderboard({ state, onNext }: { state: HState; onNext: () => void }) {
             <li key={p.id} className="lb-row slide-in" style={{ animationDelay: `${i * 90}ms` }}>
               <span className="lb-rank">{p.rank}</span>
               <span className="lb-name">{p.name}</span>
+              {p.streak >= 5 ? (
+                <span className="lb-badge">🕵️ מקור מודיעיני</span>
+              ) : p.streak >= 3 ? (
+                <span className="lb-badge">🔥 {p.streak}</span>
+              ) : null}
               {moved > 0 && <span className="lb-up">▲{moved}</span>}
               {p.lastPoints > 0 && (
                 <span className="lb-plus" dir="ltr">
@@ -384,6 +500,12 @@ function Leaderboard({ state, onNext }: { state: HState; onNext: () => void }) {
         <span className="muted">
           אחרי שאלה {state.q_index + 1} מתוך {state.q_total}
         </span>
+        {state.results?.climber && (
+          <span className="fun-badge pop-in">
+            🚀 הזינוק: <b>{state.results.climber.name}</b> (ממקום {state.results.climber.from} למקום{" "}
+            {state.results.climber.to})
+          </span>
+        )}
         <button className="btn btn-primary btn-xl" onClick={onNext}>
           לשאלה הבאה ◀
         </button>
@@ -419,6 +541,7 @@ function Podium({ state, onRestart }: { state: HState; onRestart: () => void }) 
           );
         })}
       </div>
+      {top.length > 0 && stage >= 3 && <div className="prize-banner host-prize pop-in">{PRIZE_TEXT}</div>}
       {top.length > 3 && stage >= 3 && (
         <div className="runners-up pop-in">
           {top.slice(3, 5).map((p) => (

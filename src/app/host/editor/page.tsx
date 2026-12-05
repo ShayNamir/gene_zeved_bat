@@ -5,7 +5,7 @@ import Link from "next/link";
 import { HostGate } from "@/components/HostGate";
 import { colorFor, Shape } from "@/components/shapes";
 import { api } from "@/lib/client";
-import { MAX_ANSWERS, TIME_LIMITS, type Question, type QuestionType } from "@/lib/types";
+import { formatSlider, MAX_ANSWERS, TIME_LIMITS, type Question, type QuestionType, type SliderSpec } from "@/lib/types";
 
 type Draft = Omit<Question, "id"> & { key: string };
 
@@ -13,8 +13,10 @@ let keySeq = 0;
 const newKey = () => `k${++keySeq}`;
 
 function blank(): Draft {
-  return { key: newKey(), type: "mc", text: "", answers: ["", "", "", ""], correct: [0], timeLimit: 20, image: null };
+  return { key: newKey(), type: "mc", text: "", answers: ["", "", "", ""], correct: [0], timeLimit: 20, image: null, slider: null };
 }
+
+const DEFAULT_SLIDER: SliderSpec = { min: 0, max: 10, step: 1, unit: "", format: "number", answer: 5 };
 
 function toDraft(q: Partial<Question>): Draft {
   return {
@@ -25,6 +27,7 @@ function toDraft(q: Partial<Question>): Draft {
     correct: Array.isArray(q.correct) ? q.correct : q.correct == null ? [] : [Number(q.correct)],
     timeLimit: q.timeLimit ?? 20,
     image: q.image ?? null,
+    slider: q.slider ?? null,
   };
 }
 
@@ -131,6 +134,20 @@ function Editor({ pin }: { pin: string }) {
     }
   };
 
+  const loadDefaults = async () => {
+    if (!confirm("להחליף את כל השאלות הנוכחיות בשאלות ברירת המחדל של גפן? שינויים שלא נשמרו ושאלות שהוספתם יימחקו.")) return;
+    setSaving(true);
+    const r = await api<{ questions?: Question[]; error?: string }>("/api/host/questions/defaults", { method: "POST", pin });
+    setSaving(false);
+    if (r.ok && r.data.questions) {
+      setList(r.data.questions.map(toDraft));
+      setDirty(false);
+      setMsg({ text: `נטענו שאלות ברירת המחדל ✓ (${r.data.questions.length} שאלות)` });
+    } else {
+      setMsg({ text: r.data?.error ?? "הטעינה נכשלה", err: true });
+    }
+  };
+
   const exportJson = () => {
     const data = { questions: (list ?? []).map(({ key: _k, ...q }) => q) };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
@@ -170,6 +187,9 @@ function Editor({ pin }: { pin: string }) {
           </button>
           <button className="btn btn-light" onClick={exportJson}>
             ⬇ ייצוא JSON
+          </button>
+          <button className="btn btn-light" onClick={loadDefaults} disabled={saving}>
+            ↺ טען את שאלות ברירת המחדל
           </button>
         </div>
       </div>
@@ -250,6 +270,8 @@ function QuestionCard({
   onDuplicate: () => void;
 }) {
   const setType = (type: QuestionType) => {
+    if (type === "slider") return onChange({ type, answers: [], correct: [], slider: q.slider ?? DEFAULT_SLIDER });
+    if (q.type === "slider") return onChange({ type, answers: type === "tf" ? ["נכון", "לא נכון"] : ["", "", "", ""], correct: type === "poll" ? [] : [0], slider: null });
     if (type === "tf") onChange({ type, answers: ["נכון", "לא נכון"], correct: [0] });
     else if (q.type === "tf") onChange({ type, answers: ["", "", "", ""], correct: type === "poll" ? [] : [0] });
     else onChange({ type, correct: type === "poll" ? [] : q.correct.length ? q.correct : [0] });
@@ -269,8 +291,11 @@ function QuestionCard({
 
   const onImage = async (file: File | undefined) => {
     if (!file) return;
-    const url = await resizeImage(file);
-    onChange({ image: url });
+    try {
+      onChange({ image: await resizeImage(file) });
+    } catch {
+      alert("לא הצלחנו לקרוא את התמונה. נסו קובץ JPG או PNG.");
+    }
   };
 
   return (
@@ -281,6 +306,7 @@ function QuestionCard({
           <option value="mc">בחירה מרובה</option>
           <option value="tf">נכון / לא נכון</option>
           <option value="poll">הצבעה (בלי תשובה נכונה)</option>
+          <option value="slider">סליידר (ניחוש מספר)</option>
         </select>
         <select value={q.timeLimit} onChange={(e) => onChange({ timeLimit: Number(e.target.value) })} aria-label="זמן">
           {TIME_LIMITS.map((t) => (
@@ -305,7 +331,8 @@ function QuestionCard({
         </div>
       </div>
       <textarea value={q.text} onChange={(e) => onChange({ text: e.target.value })} placeholder="טקסט השאלה" maxLength={300} />
-      <div className="ans-row">
+      {q.type === "slider" && q.slider && <SliderFields s={q.slider} onChange={(slider) => onChange({ slider })} />}
+      <div className="ans-row" hidden={q.type === "slider"}>
         {q.answers.map((a, i) => (
           <div key={i} className="ans-input" style={{ background: colorFor(q.type, i) }}>
             <Shape index={i} type={q.type} size={22} />
@@ -337,7 +364,7 @@ function QuestionCard({
         ))}
       </div>
       <div className="q-extra">
-        {q.type !== "tf" && q.answers.length < MAX_ANSWERS && (
+        {q.type !== "tf" && q.type !== "slider" && q.answers.length < MAX_ANSWERS && (
           <button className="btn btn-ghost" style={{ color: "#2b0f4c", background: "#f3ecff" }} onClick={() => onChange({ answers: [...q.answers, ""] })}>
             ＋ תשובה
           </button>
@@ -359,19 +386,86 @@ function QuestionCard({
   );
 }
 
-function resizeImage(file: File, max = 900): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => {
-      const scale = Math.min(1, max / Math.max(img.width, img.height));
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.round(img.width * scale);
-      canvas.height = Math.round(img.height * scale);
-      canvas.getContext("2d")!.drawImage(img, 0, 0, canvas.width, canvas.height);
-      URL.revokeObjectURL(img.src);
-      resolve(canvas.toDataURL("image/jpeg", 0.82));
-    };
-    img.onerror = reject;
-    img.src = URL.createObjectURL(file);
+/** Phone photos can be several MB; shrink to a projector-friendly JPEG that stays well under the upload limit. */
+async function resizeImage(file: File): Promise<string> {
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error("decode"));
+    el.src = URL.createObjectURL(file);
   });
+  const encode = (max: number, quality: number) => {
+    const scale = Math.min(1, max / Math.max(img.width, img.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.round(img.width * scale);
+    canvas.height = Math.round(img.height * scale);
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL("image/jpeg", quality);
+  };
+  let url = encode(1280, 0.8);
+  if (url.length > 900_000) url = encode(1024, 0.7);
+  if (url.length > 900_000) url = encode(800, 0.6);
+  URL.revokeObjectURL(img.src);
+  return url;
+}
+
+function SliderFields({ s, onChange }: { s: SliderSpec; onChange: (s: SliderSpec) => void }) {
+  const weeks = s.format === "weeks";
+  // Week-format sliders are edited as "weeks+days" text and stored as a day count.
+  const show = (v: number) => (weeks ? formatSlider(v, s) : String(v));
+  const parse = (t: string) => {
+    const m = t.match(/^\s*(\d+)\s*\+\s*(\d+)\s*$/);
+    return weeks && m ? Number(m[1]) * 7 + Number(m[2]) : Number(t);
+  };
+  const field = (label: string, key: "min" | "max" | "answer" | "step") => (
+    <label className="slider-field">
+      {label}
+      <input
+        type="text"
+        inputMode="decimal"
+        defaultValue={key === "step" ? String(s.step) : show(s[key])}
+        disabled={key === "step" && weeks}
+        onBlur={(e) => {
+          const v = key === "step" ? Number(e.target.value) : parse(e.target.value);
+          if (Number.isFinite(v)) onChange({ ...s, [key]: v });
+        }}
+      />
+    </label>
+  );
+  return (
+    <div className="slider-fields" key={s.format}>
+      <label className="slider-field">
+        תצוגה
+        <select
+          value={s.format}
+          onChange={(e) =>
+            onChange(
+              e.target.value === "weeks"
+                ? { ...s, format: "weeks", step: 1, unit: "", min: 37 * 7, max: 43 * 7, answer: 40 * 7 }
+                : { ...s, format: "number" },
+            )
+          }
+        >
+          <option value="number">מספר</option>
+          <option value="weeks">שבועות+ימים</option>
+        </select>
+      </label>
+      {field("מינימום", "min")}
+      {field("מקסימום", "max")}
+      {field("קפיצה", "step")}
+      {field("תשובה נכונה", "answer")}
+      {!weeks && (
+        <label className="slider-field">
+          יחידה
+          <input type="text" defaultValue={s.unit} maxLength={12} onBlur={(e) => onChange({ ...s, unit: e.target.value })} />
+        </label>
+      )}
+      <span className="slider-preview">
+        {formatSlider(s.min, s)} … {formatSlider(s.max, s)} · נכונה: {formatSlider(s.answer, s)}
+      </span>
+    </div>
+  );
 }

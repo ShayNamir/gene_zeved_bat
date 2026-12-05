@@ -80,11 +80,12 @@ async function player(i) {
           const think = 400 + Math.random() * 7000;
           const q = s.q;
           const choices = s.current.answers.length;
+          const sl = s.current.slider;
+          const body = sl
+            ? { pid: id, token, q, choice: -1, value: sl.min + Math.round((Math.random() * (sl.max - sl.min)) / sl.step) * sl.step }
+            : { pid: id, token, q, choice: Math.floor(Math.random() * choices) };
           setTimeout(() => {
-            call("answer", "/api/answer", {
-              method: "POST",
-              body: JSON.stringify({ pid: id, token, q, choice: Math.floor(Math.random() * choices) }),
-            });
+            call(sl ? "answer_slider" : "answer", "/api/answer", { method: "POST", body: JSON.stringify(body) });
           }, openIn + think);
         }
       }
@@ -93,6 +94,10 @@ async function player(i) {
         reconnected = true;
         await sleep(8000);
         continue;
+      }
+      if ((s.phase === "reveal" || s.phase === "leaderboard" || s.phase === "lobby") && Math.random() < 0.15) {
+        const emoji = ["👏", "😂", "❤️", "🔥", "😮"][Math.floor(Math.random() * 5)];
+        call("react", "/api/react", { method: "POST", body: JSON.stringify({ pid: id, token, emoji }) });
       }
       if (s.phase === "podium") finalState = s;
       const wait = s.phase === "question" ? 1000 : s.phase === "lobby" ? 2000 : 1500;
@@ -159,7 +164,9 @@ const summary = {
     ]),
   ),
   questionSeenAfterOpenMs: { p50: pctl(answerLag, 50), p95: pctl(answerLag, 95), max: Math.max(0, ...answerLag) },
-  perQuestionAnswered: hostResult.log.filter((l) => l.key.startsWith("reveal")).map((l) => `${l.key} ${l.results?.answered}/${l.results?.players}`),
+  perQuestionAnswered: hostResult.log
+    .filter((l) => l.key.startsWith("reveal"))
+    .map((l) => `${l.key} ${l.results?.answered}/${l.results?.players}${l.results?.closest ? ` closest=${l.results.closest.names.join("/")}@${l.results.closest.value} guesses=${l.results.guesses?.length}` : ""}`),
   podium: hostResult.final.results?.top?.map((p) => `${p.rank}. ${p.name} ${p.score}`),
 };
 console.log(JSON.stringify(summary, null, 2));

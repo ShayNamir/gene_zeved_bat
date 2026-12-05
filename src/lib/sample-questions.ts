@@ -1,6 +1,9 @@
 import type { Question } from "./types";
 
-type Seed = Omit<Question, "id" | "image"> & { image?: string | null };
+type Seed = Omit<Question, "id" | "image" | "slider"> & {
+  image?: string | null;
+  slider?: Question["slider"];
+};
 
 export const SAMPLE_QUESTIONS: Seed[] = [
   {
@@ -11,18 +14,20 @@ export const SAMPLE_QUESTIONS: Seed[] = [
     timeLimit: 20,
   },
   {
-    type: "mc",
+    type: "slider",
     text: "באיזה משקל גפן נולדה?",
-    answers: ["3.080 ק\"ג", "3.450 ק\"ג", "2.950 ק\"ג", "3.280 ק\"ג"],
-    correct: [3],
-    timeLimit: 20,
+    answers: [],
+    correct: [],
+    timeLimit: 25,
+    slider: { min: 2.5, max: 4.5, step: 0.01, unit: "ק\"ג", format: "number", answer: 3.28 },
   },
   {
-    type: "mc",
+    type: "slider",
     text: "באיזה שבוע הריון גפן נולדה?",
-    answers: ["39+4", "41+2", "40+0", "38+5"],
-    correct: [1],
-    timeLimit: 20,
+    answers: [],
+    correct: [],
+    timeLimit: 25,
+    slider: { min: 37 * 7, max: 43 * 7, step: 1, unit: "", format: "weeks", answer: 41 * 7 + 2 },
   },
   {
     type: "mc",
@@ -39,25 +44,26 @@ export const SAMPLE_QUESTIONS: Seed[] = [
     timeLimit: 20,
   },
   {
-    type: "mc",
-    text: "באיזה בית חולים גפן נולדה?",
-    answers: ["אסף הרופא", "איכילוב", "שיבא תל השומר", "וולפסון"],
-    correct: [0],
-    timeLimit: 20,
-  },
-  {
-    type: "mc",
-    text: "כמה פעמים ההורים המאושרים עשו ביקורת הריון עודפת במיון?",
-    answers: ["2", "5", "3", "7"],
+    type: "tf",
+    text: "גפן נולדה באיכילוב",
+    answers: ["נכון", "לא נכון"],
     correct: [1],
-    timeLimit: 20,
+    timeLimit: 15,
   },
   {
-    type: "mc",
-    text: "כמה בני דודים יש לגפן?",
-    answers: ["4", "7", "5", "3"],
-    correct: [2],
+    type: "slider",
+    text: "כמה פעמים ההורים המאושרים עשו ביקורת הריון עודפת במיון?",
+    answers: [],
+    correct: [],
     timeLimit: 20,
+    slider: { min: 0, max: 10, step: 1, unit: "", format: "number", answer: 5 },
+  },
+  {
+    type: "tf",
+    text: "לגפן יש 5 בני דודים",
+    answers: ["נכון", "לא נכון"],
+    correct: [0],
+    timeLimit: 15,
   },
   {
     type: "mc",

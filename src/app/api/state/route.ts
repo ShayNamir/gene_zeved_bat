@@ -18,6 +18,9 @@ export const GET = route(async (req) => {
         answers: s.current.answers,
         timeLimit: s.current.timeLimit,
         correct: showCorrect ? s.current.correct : [],
+        slider: s.current.slider
+          ? { ...s.current.slider, answer: showCorrect ? s.current.slider.answer : null }
+          : null,
       }
     : null;
 
@@ -38,6 +41,10 @@ export const GET = route(async (req) => {
           streak: s.me_streak,
           lastPoints: s.me_last_points,
           rank: s.me_rank,
+          stats:
+            s.me_answered == null
+              ? null
+              : { correct: s.me_correct ?? 0, answered: s.me_answered, avgMs: s.me_avg_ms },
         }
       : null,
     answer:
@@ -47,6 +54,7 @@ export const GET = route(async (req) => {
             choice: s.a_choice,
             correct: showCorrect ? s.a_correct : null,
             points: showCorrect ? s.a_points : null,
+            value: s.a_value,
           },
   });
 });
