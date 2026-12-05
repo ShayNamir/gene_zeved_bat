@@ -81,6 +81,16 @@ export async function api<T = unknown>(
   return { ok: res.ok, status: res.status, data: data as T, retryAfter: Number.isFinite(ra) && ra > 0 ? ra * 1000 : 0 };
 }
 
+/**
+ * Poll interval during a question: `base`, or sooner if the timer runs out first, so results show
+ * right away. The server closes a question 300ms after its deadline; the jitter spreads ~80 phones
+ * over most of a second so they don't hit the host's rate limit at the same instant.
+ */
+export function untilClose(deadline: number, base: number) {
+  const left = deadline + 300 - serverNow();
+  return left > 0 && left < base ? left + 300 + Math.random() * 800 : base;
+}
+
 /** Polls `fn` every `interval(state)` ms; polls immediately when the tab becomes visible again. */
 export function usePoll<T>(fn: () => Promise<T | null>, interval: (s: T | null) => number, enabled = true) {
   const [state, setState] = useState<T | null>(null);
