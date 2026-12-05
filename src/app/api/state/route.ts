@@ -1,15 +1,19 @@
-import { getPlayerState, maybeClose } from "@/lib/game";
+import { verifyHost } from "@/lib/auth";
+import { getPlayerState, maybeClose, type PlayerStateRow } from "@/lib/game";
 import { json, route } from "@/lib/http";
 
 export const dynamic = "force-dynamic";
 
-export const GET = route(async (req) => {
-  const url = new URL(req.url);
-  const pid = url.searchParams.get("pid") ?? "";
-  const token = url.searchParams.get("token") ?? "";
-  let s = await getPlayerState(pid, token);
-  if (await maybeClose(s, s.players, s.answered)) s = await getPlayerState(pid, token);
+function publicLobby(s: PlayerStateRow) {
+  return {
+    now: Date.now(),
+    epoch: s.epoch,
+    phase: s.phase,
+    players: s.players,
+  };
+}
 
+function fullSnapshot(s: PlayerStateRow) {
   const showCorrect = s.phase !== "question";
   const current = s.current
     ? {
@@ -24,7 +28,7 @@ export const GET = route(async (req) => {
       }
     : null;
 
-  return json({
+  return {
     now: Date.now(),
     epoch: s.epoch,
     phase: s.phase,
@@ -56,5 +60,28 @@ export const GET = route(async (req) => {
             points: showCorrect ? s.a_points : null,
             value: s.a_value,
           },
-  });
+  };
+}
+
+export const GET = route(async (req) => {
+  const url = new URL(req.url);
+  const pid = url.searchParams.get("pid") ?? "";
+  const token = url.searchParams.get("token") ?? "";
+  const sentPin = (req.headers.get("x-host-pin") ?? "").trim();
+
+  if (sentPin) {
+    const auth = await verifyHost(req);
+    if (!auth.ok) return json({ error: auth.error }, auth.status);
+    let s = await getPlayerState("", "");
+    if (await maybeClose(s, s.players, s.answered)) s = await getPlayerState("", "");
+    return json(fullSnapshot(s));
+  }
+
+  let s = await getPlayerState(pid, token);
+  if (s.me_id) {
+    if (await maybeClose(s, s.players, s.answered)) s = await getPlayerState(pid, token);
+    return json(fullSnapshot(s));
+  }
+
+  return json(publicLobby(s));
 });
