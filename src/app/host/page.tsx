@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import QRCode from "qrcode";
 import { HostGate } from "@/components/HostGate";
@@ -202,6 +202,27 @@ function HostGame({ pin, logout }: { pin: string; logout: () => void }) {
   );
 }
 
+function QrZoom({ svg, onClose }: { svg: string; onClose: () => void }) {
+  useEffect(() => {
+    // Capture phase on window runs before the host's Space/Enter shortcuts, which would start the game.
+    const onKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [onClose]);
+
+  return (
+    <div className="qr-overlay" onClick={onClose} role="dialog" aria-label="קוד QR מוגדל">
+      <div className="qr-big" dangerouslySetInnerHTML={{ __html: svg }} />
+      <p className="qr-overlay-title">סרקו את הקוד כדי להצטרף לחידון 📱</p>
+      <p className="qr-overlay-hint">לחצו בכל מקום או Esc לסגירה</p>
+    </div>
+  );
+}
+
 function Lobby({
   state,
   onStart,
@@ -214,29 +235,30 @@ function Lobby({
   busy: boolean;
 }) {
   const [qr, setQr] = useState("");
-  const [origin, setOrigin] = useState("");
+  const [zoom, setZoom] = useState(false);
   useEffect(() => {
-    const o = window.location.origin;
-    setOrigin(o);
-    QRCode.toString(o + "/", { type: "svg", margin: 1, errorCorrectionLevel: "M", color: { dark: "#2b0f4c" } }).then(setQr);
+    QRCode.toString(window.location.origin + "/", { type: "svg", margin: 1, errorCorrectionLevel: "M", color: { dark: "#2b0f4c" } }).then(setQr);
   }, []);
-  const shortUrl = origin.replace(/^https?:\/\//, "");
+  const closeZoom = useCallback(() => setZoom(false), []);
 
   return (
     <div className="lobby">
       <div className="lobby-top">
-        <div className="qr-card pop-in">
-          <div className="qr" dangerouslySetInnerHTML={{ __html: qr }} />
+        <div className="qr-wrap">
+          <div className="qr-card pop-in" onClick={() => setZoom(true)} title="הגדלה">
+            <div className="qr" dangerouslySetInnerHTML={{ __html: qr }} />
+          </div>
+          <button className="qr-zoom-btn" onClick={() => setZoom(true)}>
+            🔍 הגדל
+          </button>
         </div>
+        {zoom && <QrZoom svg={qr} onClose={closeZoom} />}
         <div className="lobby-info">
           <h1 className="title-xl">
             <span className="title-small">החידון של</span>
             זבד הבת של גפן 🍇
           </h1>
-          <p className="lobby-instr">סרקו את הקוד או היכנסו לכתובת:</p>
-          <div className="join-url" dir="ltr">
-            {shortUrl}
-          </div>
+          <p className="lobby-instr">סרקו את הקוד כדי להצטרף 📱</p>
           <div className="lobby-actions">
             <div className="player-count">
               <span className="count-num">{state.players}</span>
