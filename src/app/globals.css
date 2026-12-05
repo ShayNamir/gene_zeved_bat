@@ -822,7 +822,8 @@ h2 {
   position: relative;
 }
 .tile.dim {
-  opacity: 0.35;
+  filter: grayscale(0.85) brightness(0.8);
+  opacity: 0.55;
   transform: scale(0.97);
 }
 .tile-text {
@@ -855,7 +856,8 @@ h2 {
   transition: opacity 0.3s;
 }
 .bar-col.dim {
-  opacity: 0.45;
+  filter: grayscale(0.85) brightness(0.8);
+  opacity: 0.6;
 }
 .bar-num {
   text-align: center;

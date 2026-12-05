@@ -291,8 +291,8 @@ function QuestionView({ state, now, onSkip }: { state: HState; now: number; onSk
         <div className="answered-box">
           <span className="count-num">{state.answered}</span>
           <span>ענו מתוך {state.players}</span>
-          <button className="btn btn-ghost" onClick={onSkip}>
-            סיום עכשיו
+          <button className="btn btn-light" onClick={onSkip}>
+            סיום עכשיו ⏭
           </button>
         </div>
       </div>
@@ -369,7 +369,11 @@ function Leaderboard({ state, onNext }: { state: HState; onNext: () => void }) {
               <span className="lb-rank">{p.rank}</span>
               <span className="lb-name">{p.name}</span>
               {moved > 0 && <span className="lb-up">▲{moved}</span>}
-              {p.lastPoints > 0 && <span className="lb-plus">+{p.lastPoints}</span>}
+              {p.lastPoints > 0 && (
+                <span className="lb-plus" dir="ltr">
+                  +{p.lastPoints}
+                </span>
+              )}
               <span className="lb-score">{p.score.toLocaleString("he-IL")}</span>
             </li>
           );
