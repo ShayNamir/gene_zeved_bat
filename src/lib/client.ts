@@ -10,52 +10,10 @@ export function serverNow() {
   return Date.now() + clockOffset;
 }
 
-export type ApiResult<T> = { ok: boolean; status: number; data: T; retryAfter: number };
-
-/** The host platform answers 429 (rate limit) or 503 (at capacity) when overloaded. */
-export const isBusy = (status: number) => status === 429 || status === 503;
-
-/** Thrown by poll functions so `usePoll` can back off, honoring the server's retry-after. */
-export class PollError extends Error {
-  constructor(
-    public status: number,
-    public retryAfter = 0,
-  ) {
-    super(`poll failed: ${status}`);
-  }
-}
-
-const jitter = (ms: number) => ms * (0.7 + Math.random() * 0.6);
-
-function backoffMs(attempt: number, baseMs: number, maxMs: number, retryAfter = 0) {
-  return Math.min(maxMs, Math.max(retryAfter, jitter(baseMs * 2 ** attempt)));
-}
-
-/**
- * Like `api`, but retries on 429/503 and network errors with exponential backoff and jitter.
- * Only for requests the server treats as idempotent or harmless to repeat.
- */
-export async function apiRetry<T = unknown>(
-  path: string,
-  init: RequestInit & { pin?: string } = {},
-  { tries = 5, baseMs = 500, maxMs = 8000 } = {},
-): Promise<ApiResult<T>> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      const r = await api<T>(path, init);
-      if (!isBusy(r.status) || attempt >= tries - 1) return r;
-      await new Promise((res) => setTimeout(res, backoffMs(attempt, baseMs, maxMs, r.retryAfter)));
-    } catch (e) {
-      if (attempt >= tries - 1) throw e;
-      await new Promise((res) => setTimeout(res, backoffMs(attempt, baseMs, maxMs)));
-    }
-  }
-}
-
 export async function api<T = unknown>(
   path: string,
   init: RequestInit & { pin?: string } = {},
-): Promise<ApiResult<T>> {
+): Promise<{ ok: boolean; status: number; data: T }> {
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (init.pin) headers["x-host-pin"] = init.pin;
   const t0 = Date.now();
@@ -77,18 +35,7 @@ export async function api<T = unknown>(
       clockOffset = now - (t0 + t1) / 2;
     }
   }
-  const ra = Number(res.headers.get("retry-after"));
-  return { ok: res.ok, status: res.status, data: data as T, retryAfter: Number.isFinite(ra) && ra > 0 ? ra * 1000 : 0 };
-}
-
-/**
- * Poll interval during a question: `base`, or sooner if the timer runs out first, so results show
- * right away. The server closes a question 300ms after its deadline; the jitter spreads ~80 phones
- * over most of a second so they don't hit the host's rate limit at the same instant.
- */
-export function untilClose(deadline: number, base: number) {
-  const left = deadline + 300 - serverNow();
-  return left > 0 && left < base ? left + 300 + Math.random() * 800 : base;
+  return { ok: res.ok, status: res.status, data: data as T };
 }
 
 /** Polls `fn` every `interval(state)` ms; polls immediately when the tab becomes visible again. */
@@ -103,7 +50,6 @@ export function usePoll<T>(fn: () => Promise<T | null>, interval: (s: T | null) 
   const running = useRef(false);
   const stateRef = useRef<T | null>(null);
   const fails = useRef(0);
-  const retryAfter = useRef(0);
 
   const tick = useCallback(async () => {
     if (running.current) return;
@@ -116,18 +62,14 @@ export function usePoll<T>(fn: () => Promise<T | null>, interval: (s: T | null) 
         setState(s);
       }
       fails.current = 0;
-      retryAfter.current = 0;
       setOnline(true);
-    } catch (e) {
+    } catch {
       fails.current++;
-      retryAfter.current = e instanceof PollError ? e.retryAfter : 0;
-      if (fails.current >= 3) setOnline(false);
+      if (fails.current >= 2) setOnline(false);
     } finally {
       running.current = false;
       const base = intRef.current(stateRef.current);
-      const wait = fails.current
-        ? backoffMs(fails.current - 1, 1500, 8000, retryAfter.current)
-        : base + Math.random() * 200;
+      const wait = fails.current ? Math.min(4000, 800 * fails.current) : base + Math.random() * 200;
       timer.current = setTimeout(tick, wait);
     }
   }, []);

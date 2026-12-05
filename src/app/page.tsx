@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, apiRetry, PollError, untilClose, useNow, usePoll, useWakeLock } from "@/lib/client";
+import { api, useNow, usePoll, useWakeLock } from "@/lib/client";
 import { useResultHaptics } from "@/lib/haptics";
 import { colorFor, Shape } from "@/components/shapes";
 import { formatSlider, PRIZE_TEXT, snapToStep, type SliderSpec } from "@/lib/types";
@@ -22,7 +22,6 @@ interface Identity {
   token: string;
   name: string;
   epoch: string;
-  renamedFrom?: string;
 }
 
 interface PState {
@@ -90,16 +89,12 @@ function JoinForm({ initialName, onJoined }: { initialName: string; onJoined: (i
     setBusy(true);
     setError("");
     try {
-      type JoinRes = { ok: boolean; id: string; token: string; name: string; epoch: string; error?: string; suggestion?: string };
-      const join = (n: string) =>
-        apiRetry<JoinRes>("/api/join", { method: "POST", body: JSON.stringify({ name: n }) }, { tries: 5, baseMs: 800 });
-      let r = await join(name);
-      const taken = !r.data?.ok && !!r.data?.suggestion;
-      // A taken nickname joins straight away under the server's suggestion (retry in case it was just taken too).
-      for (let i = 0; i < 3 && !r.data?.ok && r.data?.suggestion; i++) r = await join(r.data.suggestion);
+      const r = await api<{ ok: boolean; id: string; token: string; name: string; epoch: string; error?: string; suggestion?: string }>(
+        "/api/join",
+        { method: "POST", body: JSON.stringify({ name }) },
+      );
       if (r.data?.ok) {
-        const renamed = taken ? name.trim() : undefined;
-        onJoined({ pid: r.data.id, token: r.data.token, name: r.data.name, epoch: r.data.epoch, renamedFrom: renamed });
+        onJoined({ pid: r.data.id, token: r.data.token, name: r.data.name, epoch: r.data.epoch });
       } else {
         setError(r.data?.error ?? "משהו השתבש, נסו שוב");
         if (r.data?.suggestion) setName(r.data.suggestion);
@@ -149,12 +144,10 @@ function Game({ ident, onLost }: { ident: Identity; onLost: () => void }) {
   const { state, online, refresh } = usePoll<PState>(
     async () => {
       const r = await api<PState>(`/api/state?pid=${encodeURIComponent(ident.pid)}&token=${encodeURIComponent(ident.token)}`);
-      if (!r.ok) throw new PollError(r.status, r.retryAfter);
+      if (!r.ok) throw new Error("bad");
       return r.data;
     },
-    // Slow enough for the host's request limits at ~80 phones, yet under the 4s intro so every
-    // phone has the question before answers open.
-    (s) => (s?.phase === "question" ? untilClose(s.deadline, 2000) : 3000),
+    (s) => (s?.phase === "question" ? 1000 : s?.phase === "lobby" ? 2000 : 1500),
   );
 
   const [showPrize, setShowPrize] = useState(false);
@@ -177,26 +170,20 @@ function Game({ ident, onLost }: { ident: Identity; onLost: () => void }) {
     navigator.vibrate?.(30);
     setPicked({ q: state.q, choice });
     setAnswerError("");
-    // Retrying is safe: the server keeps only the first answer per player and question.
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < 4; attempt++) {
       try {
-        const r = await apiRetry<{ error?: string }>(
-          "/api/answer",
-          {
-            method: "POST",
-            body: JSON.stringify({ pid: ident.pid, token: ident.token, q: state.q, choice, value }),
-          },
-          { tries: 6, baseMs: 400, maxMs: 4000 },
-        );
+        const r = await api<{ error?: string }>("/api/answer", {
+          method: "POST",
+          body: JSON.stringify({ pid: ident.pid, token: ident.token, q: state.q, choice, value }),
+        });
         if (r.ok) break;
         if (r.status === 409 || r.status === 400 || r.status === 401) {
           setAnswerError(r.data?.error ?? "");
           break;
         }
       } catch {
-        /* network kept failing; try another round */
+        await new Promise((res) => setTimeout(res, 400 * (attempt + 1)));
       }
-      await new Promise((res) => setTimeout(res, 400 * (attempt + 1)));
     }
     refresh();
   };
@@ -231,10 +218,6 @@ function Game({ ident, onLost }: { ident: Identity; onLost: () => void }) {
       <div className="center-msg pop-in">
         <div className="big-emoji float">👶🏻</div>
         <h2>נכנסתם!</h2>
-        <p className="joined-as">
-          השם שלכם במשחק: <b>{me.name}</b>
-        </p>
-        {ident.renamedFrom && <p className="renamed-note">הכינוי &quot;{ident.renamedFrom}&quot; כבר היה תפוס, אז הוספנו לו מספר 🙂</p>}
         <p>רואים את השם שלכם על המסך?</p>
         <p className="muted">המשחק יתחיל עוד רגע...</p>
         <p className="fun-line" key={rotating(LOBBY_LINES)}>{rotating(LOBBY_LINES)}</p>

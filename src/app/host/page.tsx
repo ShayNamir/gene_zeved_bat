@@ -7,7 +7,7 @@ import { HostGate } from "@/components/HostGate";
 import { colorFor, Shape } from "@/components/shapes";
 import { Confetti } from "@/components/Confetti";
 import { HostReactions } from "@/components/Reactions";
-import { api, PollError, untilClose, useNow, usePoll } from "@/lib/client";
+import { api, useNow, usePoll } from "@/lib/client";
 import { AudioButtons, AudioHint, useAudioPrefs, useHostAudio } from "@/components/HostAudio";
 import { formatSlider, PRIZE_TEXT, type Phase, type Results, type SliderSpec, type Snapshot } from "@/lib/types";
 
@@ -53,10 +53,10 @@ function HostGame({ pin, logout }: { pin: string; logout: () => void }) {
         logout();
         return null;
       }
-      if (!r.ok) throw new PollError(r.status, r.retryAfter);
+      if (!r.ok) throw new Error("bad");
       return r.data;
     },
-    (s) => (s?.phase === "question" ? untilClose(s.deadline, 1500) : 1500),
+    () => 700,
   );
 
   const act = async (action: string, extra: Record<string, unknown> = {}) => {
@@ -202,8 +202,6 @@ function HostGame({ pin, logout }: { pin: string; logout: () => void }) {
   );
 }
 
-const MAX_CHIPS = 140;
-
 function Lobby({
   state,
   onStart,
@@ -216,9 +214,13 @@ function Lobby({
   busy: boolean;
 }) {
   const [qr, setQr] = useState("");
+  const [origin, setOrigin] = useState("");
   useEffect(() => {
-    QRCode.toString(window.location.origin + "/", { type: "svg", margin: 1, errorCorrectionLevel: "M", color: { dark: "#2b0f4c" } }).then(setQr);
+    const o = window.location.origin;
+    setOrigin(o);
+    QRCode.toString(o + "/", { type: "svg", margin: 1, errorCorrectionLevel: "M", color: { dark: "#2b0f4c" } }).then(setQr);
   }, []);
+  const shortUrl = origin.replace(/^https?:\/\//, "");
 
   return (
     <div className="lobby">
@@ -231,7 +233,10 @@ function Lobby({
             <span className="title-small">החידון של</span>
             זבד הבת של גפן 🍇
           </h1>
-          <p className="lobby-instr">סרקו את הקוד כדי להצטרף 📱</p>
+          <p className="lobby-instr">סרקו את הקוד או היכנסו לכתובת:</p>
+          <div className="join-url" dir="ltr">
+            {shortUrl}
+          </div>
           <div className="lobby-actions">
             <div className="player-count">
               <span className="count-num">{state.players}</span>
@@ -247,9 +252,9 @@ function Lobby({
           </div>
         </div>
       </div>
-      <div className={`name-cloud ${state.names.length > 80 ? "denser" : state.names.length > 40 ? "dense" : ""}`}>
+      <div className="name-cloud">
         {state.names.length === 0 && <p className="muted big-muted">מחכים למשתתפים...</p>}
-        {state.names.slice(0, MAX_CHIPS).map((n) => (
+        {state.names.map((n) => (
           <button
             key={n.id}
             className="name-chip pop-in"
@@ -259,7 +264,6 @@ function Lobby({
             {n.name}
           </button>
         ))}
-        {state.players > MAX_CHIPS && <span className="name-chip more-chip">+עוד {state.players - MAX_CHIPS}</span>}
       </div>
     </div>
   );
