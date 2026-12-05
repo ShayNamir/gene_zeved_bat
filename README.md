@@ -52,3 +52,5 @@ Default questions live in `src/lib/sample-questions.ts` (seeded on first start).
 ```bash
 BASE=http://localhost:3000 PIN=1234 PLAYERS=80 node scripts/loadtest.mjs
 ```
+
+<!-- redeploy 2026-12-05T18:03:08Z -->
