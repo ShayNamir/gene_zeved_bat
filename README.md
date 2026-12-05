@@ -19,9 +19,9 @@ With `DATABASE_URL` set it uses Postgres; `npm run build` applies `migrations/*.
 
 ## Host PIN
 
-On a fresh deployment, the first visit to `/host` asks you to choose a PIN (min 4 chars).
-Alternatively set the `HOST_PIN` environment variable, which overrides the stored PIN.
-10 wrong attempts from one IP lock that IP out for 5 minutes.
+The host PIN comes only from the `HOST_PIN` environment variable (a secret on the published app;
+`HOST_PIN=1234 npm start` locally). Without it, `/host` stays locked.
+20 wrong attempts in total (from anyone) lock host login for 2 minutes.
 
 ## Realtime approach
 
