@@ -3,8 +3,8 @@ import "@fontsource-variable/rubik";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "זבד הבת של גפן · החידון",
-  description: "חידון משפחתי חי לזבד הבת של גפן",
+  title: "המשחק הסתיים",
+  description: "המשחק הסתיים",
 };
 
 export const viewport: Viewport = {
